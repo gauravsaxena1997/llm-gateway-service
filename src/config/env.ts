@@ -1,4 +1,5 @@
 import 'dotenv/config'
+import { loadOpenAIProjects } from './openai.js'
 
 interface ClientConfig {
   secret: string
@@ -71,10 +72,13 @@ function parseOllamaCloudTransport(value: string | undefined): 'cloud-api' | 'lo
   throw new Error('Invalid OLLAMA_CLOUD_TRANSPORT. Expected cloud-api or local-daemon.')
 }
 
+const clients = parseClientsFromEnv()
 export const env = {
   nodeEnv: process.env.NODE_ENV || 'development',
   port: Number(process.env.PORT || 4005),
-  clients: parseClientsFromEnv(),
+  bindHost: process.env.GATEWAY_BIND_HOST?.trim() || undefined,
+  clients,
+  openAIProjects: loadOpenAIProjects(clients),
   clockSkewMs: 300000,
   requestTimeoutMs: Number(process.env.LLM_REQUEST_TIMEOUT_MS || 120000),
   visionRequestTimeoutMs: Number(process.env.OLLAMA_VISION_REQUEST_TIMEOUT_MS || 90000),

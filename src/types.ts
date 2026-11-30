@@ -24,7 +24,7 @@ export interface LLMToolCall {
 
 export interface InferRequestBody {
   appId?: string
-  provider?: 'cerebras' | 'ollama'
+  provider?: 'cerebras' | 'ollama' | 'openai'
   model?: string
   messages: LLMMessage[]
   tools?: LLMTool[]

@@ -4,6 +4,9 @@ import { authMiddleware } from '../middleware/auth.js'
 import { CerebrasProviderError, inferWithCerebras, streamWithCerebras } from '../providers/cerebras.js'
 import { inferWithOllama, OllamaProviderError, streamWithOllama } from '../providers/ollama.js'
 import { env } from '../config/env.js'
+import { selectOpenAIRoute } from '../config/openai.js'
+import { inferWithOpenAI } from '../providers/openai.js'
+import { OpenAIProviderError } from '../providers/openai-format.js'
 
 const maxImageBase64Characters = 6_000_000
 
@@ -25,7 +28,7 @@ const toolSchema = z.object({
 
 const inferSchema = z.object({
   appId: z.string().min(1).optional(),
-  provider: z.enum(['cerebras', 'ollama']).optional(),
+  provider: z.enum(['cerebras', 'ollama', 'openai']).optional(),
   model: z.string().min(1).optional(),
   messages: z.array(messageSchema).min(1),
   tools: z.array(toolSchema).optional(),
@@ -58,21 +61,28 @@ inferRouter.post('/infer', authMiddleware, async (req, res) => {
   }
 
   const body = parsed.data
-  const appId = req.gatewayClientId || body.appId || 'unknown-client'
-  const provider = body.provider || env.providerDefault
-
-  try {
-    if (provider !== 'cerebras' && provider !== 'ollama') {
+  const appId = req.gatewayClientId
+  if (!appId) return res.sendStatus(401)
+  const openAIRoute = selectOpenAIRoute(env.openAIProjects, appId, body)
+  if (body.provider === 'openai') {
+    if (!openAIRoute) {
+      return res.status(403).json({
+        success: false,
+        requestId: req.requestId,
+        error: { code: 'OPENAI_NOT_ALLOWED', message: 'OpenAI is unavailable for this client or request' },
+      })
+    }
+    if (body.model && body.model !== openAIRoute.model) {
       return res.status(400).json({
         success: false,
         requestId: req.requestId,
-        error: {
-          code: 'UNSUPPORTED_PROVIDER',
-          message: `Provider not supported: ${provider}`,
-        },
+        error: { code: 'VALIDATION_ERROR', message: 'OpenAI model is not allowed for this client' },
       })
     }
+  }
 
+  const provider = openAIRoute ? 'openai' : body.provider || env.providerDefault
+  try {
     if (body.stream) {
       res.status(200)
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8')
@@ -96,14 +106,17 @@ inferRouter.post('/infer', authMiddleware, async (req, res) => {
       }
     }
 
-    const result = provider === 'ollama' ? await inferWithOllama(body) : await inferWithCerebras(body)
+    const result = openAIRoute
+      ? await inferWithOpenAI(body, openAIRoute, { clientId: appId, requestId: req.requestId })
+      : provider === 'ollama' ? await inferWithOllama(body) : await inferWithCerebras(body)
+    const model = openAIRoute?.model ?? (body.model || (provider === 'ollama' ? env.ollamaModel : env.cerebrasModel))
 
     return res.json({
       success: true,
       requestId: req.requestId,
       appId,
       provider,
-      model: body.model || (provider === 'ollama' ? env.ollamaModel : env.cerebrasModel),
+      model,
       output: {
         text: result.content,
         json: null,
@@ -113,18 +126,17 @@ inferRouter.post('/infer', authMiddleware, async (req, res) => {
     })
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error'
+    const providerError = error instanceof CerebrasProviderError || error instanceof OllamaProviderError ||
+      error instanceof OpenAIProviderError ? error : undefined
     const status =
-      error instanceof CerebrasProviderError || error instanceof OllamaProviderError
-        ? error.status
+      providerError
+        ? providerError.status
         : message.includes('HTTP 429')
           ? 429
           : message.includes('HTTP 5')
             ? 502
             : 500
-    const retryable =
-      error instanceof CerebrasProviderError || error instanceof OllamaProviderError
-        ? error.retryable
-        : status === 429 || status >= 500
+    const retryable = providerError?.retryable ?? (status === 429 || status >= 500)
 
     return res.status(status).json({
       success: false,

@@ -4,6 +4,6 @@ import { logger } from './logger.js'
 
 const app = createApp()
 
-app.listen(env.port, () => {
+app.listen({ port: env.port, host: env.bindHost }, () => {
   logger.info({ port: env.port }, 'llm-gateway-service started')
 })
