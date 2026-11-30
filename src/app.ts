@@ -3,6 +3,7 @@ import { logger } from './logger.js'
 import { requestIdMiddleware } from './middleware/request-id.js'
 import { healthRouter } from './routes/health.js'
 import { embedRouter } from './routes/embed.js'
+import { assistantRouter } from './routes/assistant.js'
 import { inferRouter } from './routes/infer.js'
 
 export function createApp() {
@@ -37,6 +38,7 @@ export function createApp() {
   })
 
   app.use('/health', healthRouter)
+  app.use('/v1', assistantRouter)
   app.use('/v1', inferRouter)
   app.use('/v1', embedRouter)
 

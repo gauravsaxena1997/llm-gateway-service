@@ -5,8 +5,10 @@ import type { EmbedRequestBody, EmbedResponse, InferRequestBody, InferResponse }
 let currentKeyIndex = 0
 const keyCooldownUntil = new Map<number, number>()
 const rejectedKeyUntil = new Map<number, number>()
+const quotaExhaustedUntil = new Map<string, number>()
 const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 30_000
 const INVALID_KEY_COOLDOWN_MS = 15 * 60_000
+const QUOTA_EXHAUSTED_COOLDOWN_MS = 24 * 60 * 60_000
 
 interface SelectedKey {
   key: string
@@ -40,11 +42,15 @@ export class OllamaProviderError extends Error {
   }
 }
 
-function nextAvailableKey(): SelectedKey | null {
+function quotaKey(model: string, index: number): string {
+  return model + ":" + index
+}
+
+function nextAvailableKey(model: string): SelectedKey | null {
   const now = Date.now()
   for (let offset = 0; offset < env.ollamaApiKeys.length; offset += 1) {
     const index = (currentKeyIndex + offset) % env.ollamaApiKeys.length
-    const cooldownUntil = Math.max(keyCooldownUntil.get(index) ?? 0, rejectedKeyUntil.get(index) ?? 0)
+    const cooldownUntil = Math.max(keyCooldownUntil.get(index) ?? 0, rejectedKeyUntil.get(index) ?? 0, quotaExhaustedUntil.get(quotaKey(model, index)) ?? 0)
     if (cooldownUntil <= now) {
       currentKeyIndex = (index + 1) % env.ollamaApiKeys.length
       return { key: env.ollamaApiKeys[index], index }
@@ -67,25 +73,27 @@ function retryAfterMs(header: string | null): number {
   return DEFAULT_RATE_LIMIT_COOLDOWN_MS
 }
 
-function allKeysCooldownDelayMs(): number {
+function allKeysCooldownDelayMs(model: string): number {
   const now = Date.now()
   const delays = env.ollamaApiKeys
-    .map((_, index) => (keyCooldownUntil.get(index) ?? now) - now)
+    .map((_, index) => Math.max(keyCooldownUntil.get(index) ?? now, quotaExhaustedUntil.get(quotaKey(model, index)) ?? now) - now)
     .filter((delay) => delay > 0)
   return delays.length > 0 ? Math.min(...delays) : DEFAULT_RATE_LIMIT_COOLDOWN_MS
 }
 
 function shouldTryAnotherKey(status: number): boolean {
-  return status === 401 || status === 403 || status === 429 || status >= 500
+  return status === 401 || status === 402 || status === 403 || status === 429 || status >= 500
 }
 
-function applyKeyCooldown(status: number, index: number, retryAfterHeader: string | null): number | undefined {
+function applyKeyCooldown(status: number, model: string, index: number, retryAfterHeader: string | null): number | undefined {
   if (status === 429) {
     const delayMs = retryAfterMs(retryAfterHeader)
     keyCooldownUntil.set(index, Date.now() + delayMs)
     return delayMs
   }
-  if (status === 401 || status === 403) {
+  if (status === 402) {
+    quotaExhaustedUntil.set(quotaKey(model, index), Date.now() + QUOTA_EXHAUSTED_COOLDOWN_MS)
+  } else if (status === 401 || status === 403) {
     rejectedKeyUntil.set(index, Date.now() + INVALID_KEY_COOLDOWN_MS)
   }
   return undefined
@@ -133,12 +141,12 @@ export async function inferWithOllama(body: InferRequestBody): Promise<InferResp
     : env.requestTimeoutMs
 
   for (let attempt = 0; attempt < env.ollamaApiKeys.length; attempt += 1) {
-    const selectedKey = nextAvailableKey()
+    const selectedKey = nextAvailableKey(model)
     if (!selectedKey) {
       if (allKeysRejected()) {
         throw new OllamaProviderError('All configured Ollama Cloud credentials were rejected', 503, false)
       }
-      const delayMs = allKeysCooldownDelayMs()
+      const delayMs = allKeysCooldownDelayMs(model)
       throw new OllamaProviderError('All Ollama Cloud API keys are cooling down', 429, true, delayMs)
     }
     logger.info({ attempt, keyIndex: selectedKey.index, model }, 'ollama_request_started')
@@ -165,8 +173,8 @@ export async function inferWithOllama(body: InferRequestBody): Promise<InferResp
     const payload = await response.json().catch(() => ({})) as OllamaChatResponse
     if (!response.ok) {
       const retryWithAnotherKey = shouldTryAnotherKey(response.status)
-      const retryable = response.status === 429 || response.status >= 500
-      const delayMs = applyKeyCooldown(response.status, selectedKey.index, response.headers.get('retry-after'))
+      const retryable = response.status === 402 || response.status === 429 || response.status >= 500
+      const delayMs = applyKeyCooldown(response.status, model, selectedKey.index, response.headers.get('retry-after'))
       lastError = new OllamaProviderError(
         `Ollama API error (HTTP ${response.status}): ${(payload.error || 'Unknown error').slice(0, 240)}`,
         response.status,
@@ -212,7 +220,8 @@ export async function* streamWithOllama(body: InferRequestBody): AsyncGenerator<
     yield* streamWithOllamaEndpoint(`${env.ollamaLocalBaseUrl}/chat`, {}, body, true)
     return
   }
-  const selectedKey = nextAvailableKey()
+  const model = resolveModel(body.model)
+  const selectedKey = nextAvailableKey(model)
   if (!selectedKey) throw new OllamaProviderError('No Ollama Cloud key is currently available', 429, true)
   yield* streamWithOllamaEndpoint(env.ollamaBaseUrl + '/chat', { Authorization: `Bearer ${selectedKey.key}` }, body, false)
 }
@@ -334,12 +343,12 @@ export async function embedWithOllamaCloud(body: EmbedRequestBody): Promise<Embe
   let lastError: OllamaProviderError | null = null
 
   for (let attempt = 0; attempt < env.ollamaApiKeys.length; attempt += 1) {
-    const selectedKey = nextAvailableKey()
+    const selectedKey = nextAvailableKey(model)
     if (!selectedKey) {
       if (allKeysRejected()) {
         throw new OllamaProviderError('All configured Ollama Cloud credentials were rejected', 503, false)
       }
-      const delayMs = allKeysCooldownDelayMs()
+      const delayMs = allKeysCooldownDelayMs(model)
       throw new OllamaProviderError('All Ollama Cloud API keys are cooling down', 429, true, delayMs)
     }
 
@@ -360,8 +369,8 @@ export async function embedWithOllamaCloud(body: EmbedRequestBody): Promise<Embe
       }
 
       const retryWithAnotherKey = shouldTryAnotherKey(response.status)
-      const retryable = response.status === 429 || response.status >= 500
-      const delayMs = applyKeyCooldown(response.status, selectedKey.index, response.headers.get('retry-after'))
+      const retryable = response.status === 402 || response.status === 429 || response.status >= 500
+      const delayMs = applyKeyCooldown(response.status, model, selectedKey.index, response.headers.get('retry-after'))
       lastError = new OllamaProviderError(
         `Ollama Cloud embedding API error (HTTP ${response.status}): ${(payload.error || 'Unknown error').slice(0, 240)}`,
         response.status,

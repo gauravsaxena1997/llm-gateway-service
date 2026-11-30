@@ -29,12 +29,12 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
     return
   }
 
-  const client = env.clients[clientId]
-  if (!client) {
+  if (!Object.hasOwn(env.clients, clientId)) {
     res.status(403).json({ success: false, error: { code: 'AUTH_CLIENT_FORBIDDEN', message: 'Client is not allowed' } })
     return
   }
 
+  const client = env.clients[clientId]
   const timestamp = Number(timestampHeader)
   if (!Number.isFinite(timestamp)) {
     res.status(401).json({ success: false, error: { code: 'AUTH_INVALID_TIMESTAMP', message: 'Invalid timestamp' } })

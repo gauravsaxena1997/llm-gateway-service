@@ -2,3 +2,10 @@ node_modules
 dist
 .env
 .DS_Store
+
+# Local assistant state and interpreter outputs
+__pycache__/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.venv/

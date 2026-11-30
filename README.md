@@ -65,4 +65,28 @@ The embedding model is allowlisted and must stay identical for indexing and retr
   "input": ["A knowledge chunk to embed"]
 }
 ```
-# llm-gateway-service
+## OpenAI inference
+
+Run the gateway from its checkout with `GATEWAY_BIND_HOST=127.0.0.1`. Use the ignored `.env` with owner-only
+permissions (`chmod 600 .env`). Set `OPENAI_PROJECT_ID_<CLIENT>` and
+`OPENAI_API_KEY_<CLIENT>` for each app, then add the authenticated client ID to
+`OPENAI_ENABLED_CLIENT_IDS`. Start with an empty list and enable projects only
+after their credentials are ready. The gateway rejects duplicate projects and keys.
+
+| Client | OpenAI project | Compatible inference |
+| --- | --- | --- |
+| `GAURAV_PORTFOLIO` | Portfolio Chat | Portfolio chat with no provider in the request |
+| `VIVAHVERSE` | VivahVerse Gateway | Ollama requests tagged for hashtag name analysis or generation |
+| `DINEHALO` | Pass the Menu | Ollama requests with the existing `passthemenu` app tag |
+
+These calls use GPT-6 Luna through Responses. Explicit `provider: "openai"`
+requires an enabled client and the same feature tags. It accepts only
+`gpt-6-luna` as an explicit model override. Start each app with its normal gateway
+client ID and HMAC secret and point its gateway URL to the loopback gateway
+(`AI_GATEWAY_BASE_URL` for VivahVerse and portfolio, `LLM_GATEWAY_URL` for Pass the Menu).
+
+The gateway emits one `openai_usage` event for each successful upstream HTTP
+response, including completed or incomplete responses. Group by `clientId`,
+`projectId`, and `feature`. USD estimates use Standard input, cached-input,
+and output rates. Provider billing and project usage can be checked separately
+in the OpenAI dashboard.
