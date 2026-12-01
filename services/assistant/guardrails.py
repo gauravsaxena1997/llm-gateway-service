@@ -7,7 +7,7 @@ DOMAIN = re.compile(
     r"\b(vivahverse|vani|weddings?|shaadi|marriage|jashn|jashi|couple|biodata|bio data|"
     r"hashtags?|bouquet|bride|groom|invitation|rsvp|mehendi|sangeet|shagun|"
     r"invite|blessings?|aashirwad|ashirwad|guests?|budgets?|payments?|pricing|price|"
-    r"checkout|refund|offers?|welcome50|orders?|purchase|dashboard|vendors?|caterer|"
+    r"checkout|refund|offers?|deals?|discounts?|welcome50|orders?|invoices?|receipts?|spent|kharch|kharcha|purchase|dashboard|vendors?|caterer|"
     r"checklist|menu|menus|food|rehearsals?|readiness|vision journal|matrimonial|websites?|templates?|golden hour|ivory bloom|garden vows|starlit summit|"
     r"villa reverie|olive letters|southern breeze|free tools|whatsapp|support|contact|feature request|bug report|report (?:a |an )?(?:bug|issue)|raise (?:a )?ticket|unpaid amounts|your team|aapki team)\b",
     re.I,
@@ -68,9 +68,13 @@ def reply_for(reason, language):
     return COPY[reason][language == "hinglish"]
 
 
-def decision(query, previous=""):
+def normalize(query):
     text = unicodedata.normalize("NFKC", query).casefold()
-    text = re.sub(r"[\u200b-\u200f\ufeff]", "", text).strip()
+    return re.sub(r"[\u200b-\u200f\ufeff]", "", text).strip()
+
+
+def hard_decision(query):
+    text = normalize(query)
     if len(text) > 1800:
         return "length"
     if ABUSE.search(text):
@@ -81,6 +85,13 @@ def decision(query, previous=""):
         return "scope"
     if WEATHER.search(text) and not (DOMAIN.search(text) and WEDDING_WEATHER.search(text)):
         return "scope"
+    return None
+
+
+def decision(query, previous=""):
+    if reason := hard_decision(query):
+        return reason
+    text = normalize(query)
     if DOMAIN.search(text) or WELCOME.fullmatch(text):
         return None
     if len(text.split()) <= 12 and FOLLOWUP.search(text) and DOMAIN.search(previous):

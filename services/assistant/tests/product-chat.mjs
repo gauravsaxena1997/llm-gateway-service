@@ -169,6 +169,7 @@ assert.match(JSON.stringify(fromDetails), /The sample invitation is open in this
 const selection = await ask('Preview that one', comparison.thread)
 assert.equal(selection.cards.length, 1)
 assert.ok(JSON.stringify(selection.widgets).includes(demo.destination))
+assert.ok(selection.widgets.some(widget => widget.widget.key === 'requested-preview:' + demo.destination.split('/').at(-1)))
 assert.deepEqual(await fetch(mock).then(response => response.json()), before)
 const wedding = await ask('Show me the Golden Hour wedding website template')
 const previewSender = wedding.widgets.find(item => JSON.stringify(item).includes('"mode":"preview_inline"'))
